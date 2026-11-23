@@ -9,6 +9,7 @@ from nautobot.ipam.models import Prefix as OrmPrefix
 
 from nautobot_ssot.utils import validate_dns_models_installed
 
+from ...constant import DNS_OWNER_FIELD
 from ...models import SSOTInfobloxUDDIConfig
 from ..models import nautobot as nb_models
 
@@ -45,6 +46,8 @@ class NautobotAdapter(DiffSync):
         self.sync = sync
         self.config = config
         self.namespace_id = config.default_namespace_id if config else None
+        self.dns_owner_filter = {f"_custom_field_data__{DNS_OWNER_FIELD}": str(config.pk)} if config else {}
+        self.dns_record_owner_filter = {f"zone__{key}": value for key, value in self.dns_owner_filter.items()}
         self.sync_tag, _ = Tag.objects.get_or_create(name=SYNC_TAG_NAME, defaults={"name": SYNC_TAG_NAME})
 
     def load_prefixes(self):
@@ -99,7 +102,7 @@ class NautobotAdapter(DiffSync):
             return
         from nautobot_dns_models.models import DNSZone  # pylint: disable=import-outside-toplevel
 
-        for zone in DNSZone.objects.select_related("dns_view").filter(tags=self.sync_tag):
+        for zone in DNSZone.objects.select_related("dns_view").filter(tags=self.sync_tag, **self.dns_owner_filter):
             new_zone = self.dnszone(name=zone.name, ttl=zone.ttl, view=zone.dns_view.name)
             try:
                 self.add(new_zone)
@@ -107,7 +110,7 @@ class NautobotAdapter(DiffSync):
                 self.job.logger.warning(f"Duplicate DNS Zone found: {new_zone}.")
 
     def load_dns_records(self):
-        """Load DNS Records from Nautobot, if `nautobot-dns-models` is installed."""
+        """Load the configured DNS record types from Nautobot."""
         if not validate_dns_models_installed():
             return
         from nautobot_dns_models.models import (  # pylint: disable=import-outside-toplevel
@@ -117,59 +120,73 @@ class NautobotAdapter(DiffSync):
             PTRRecord,
         )
 
-        for record in ARecord.objects.select_related("zone__dns_view").filter(tags=self.sync_tag):
-            new_record = self.dnsarecord(
-                name=record.name,
-                zone=record.zone.name,
-                view=record.zone.dns_view.name,
-                address=str(record.ip_address.host),
-                ttl=record.ttl,
-            )
-            try:
-                self.add(new_record)
-            except ObjectAlreadyExists:
-                self.job.logger.warning(f"Duplicate DNS A record found: {new_record}.")
-        for record in AAAARecord.objects.select_related("zone__dns_view").filter(tags=self.sync_tag):
-            new_record = self.dnsaaaarecord(
-                name=record.name,
-                zone=record.zone.name,
-                view=record.zone.dns_view.name,
-                address=str(record.ip_address.host),
-                ttl=record.ttl,
-            )
-            try:
-                self.add(new_record)
-            except ObjectAlreadyExists:
-                self.job.logger.warning(f"Duplicate DNS AAAA record found: {new_record}.")
-        for record in CNAMERecord.objects.select_related("zone__dns_view").filter(tags=self.sync_tag):
-            new_record = self.dnscnamerecord(
-                name=record.name,
-                zone=record.zone.name,
-                view=record.zone.dns_view.name,
-                alias=record.alias,
-                ttl=record.ttl,
-            )
-            try:
-                self.add(new_record)
-            except ObjectAlreadyExists:
-                self.job.logger.warning(f"Duplicate DNS CNAME record found: {new_record}.")
-        for record in PTRRecord.objects.select_related("zone__dns_view").filter(tags=self.sync_tag):
-            new_record = self.dnsptrrecord(
-                name=record.name,
-                zone=record.zone.name,
-                view=record.zone.dns_view.name,
-                ptrdname=record.ptrdname,
-                ttl=record.ttl,
-            )
-            try:
-                self.add(new_record)
-            except ObjectAlreadyExists:
-                self.job.logger.warning(f"Duplicate DNS PTR record found: {new_record}.")
+        if "A" in self.config.dns_record_types:
+            for record in ARecord.objects.select_related("zone__dns_view").filter(
+                tags=self.sync_tag, **self.dns_record_owner_filter
+            ):
+                new_record = self.dnsarecord(
+                    name=record.name,
+                    zone=record.zone.name,
+                    view=record.zone.dns_view.name,
+                    address=str(record.ip_address.host),
+                    ttl=record._ttl,
+                )
+                try:
+                    self.add(new_record)
+                except ObjectAlreadyExists:
+                    self.job.logger.warning(f"Duplicate DNS A record found: {new_record}.")
+        if "AAAA" in self.config.dns_record_types:
+            for record in AAAARecord.objects.select_related("zone__dns_view").filter(
+                tags=self.sync_tag, **self.dns_record_owner_filter
+            ):
+                new_record = self.dnsaaaarecord(
+                    name=record.name,
+                    zone=record.zone.name,
+                    view=record.zone.dns_view.name,
+                    address=str(record.ip_address.host),
+                    ttl=record._ttl,
+                )
+                try:
+                    self.add(new_record)
+                except ObjectAlreadyExists:
+                    self.job.logger.warning(f"Duplicate DNS AAAA record found: {new_record}.")
+        if "CNAME" in self.config.dns_record_types:
+            for record in CNAMERecord.objects.select_related("zone__dns_view").filter(
+                tags=self.sync_tag, **self.dns_record_owner_filter
+            ):
+                new_record = self.dnscnamerecord(
+                    name=record.name,
+                    zone=record.zone.name,
+                    view=record.zone.dns_view.name,
+                    alias=record.alias,
+                    ttl=record._ttl,
+                )
+                try:
+                    self.add(new_record)
+                except ObjectAlreadyExists:
+                    self.job.logger.warning(f"Duplicate DNS CNAME record found: {new_record}.")
+        if "PTR" in self.config.dns_record_types:
+            for record in PTRRecord.objects.select_related("zone__dns_view").filter(
+                tags=self.sync_tag, **self.dns_record_owner_filter
+            ):
+                new_record = self.dnsptrrecord(
+                    name=record.name,
+                    zone=record.zone.name,
+                    view=record.zone.dns_view.name,
+                    ptrdname=record.ptrdname,
+                    ttl=record._ttl,
+                )
+                try:
+                    self.add(new_record)
+                except ObjectAlreadyExists:
+                    self.job.logger.warning(f"Duplicate DNS PTR record found: {new_record}.")
 
     def load(self):
         """Load data from Nautobot."""
-        self.load_prefixes()
-        self.load_ip_addresses()
+        if self.config.import_prefixes:
+            self.load_prefixes()
+        if self.config.import_ip_addresses:
+            self.load_ip_addresses()
         if self.config.import_ip_ranges:
             self.load_ip_ranges()
         if self.config.import_dns_zones:
