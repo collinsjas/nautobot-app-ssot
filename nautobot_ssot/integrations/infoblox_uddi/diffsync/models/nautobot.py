@@ -69,15 +69,15 @@ class Prefix(base.Prefix):
 
         namespace = Namespace.objects.get(name=ids["namespace"])
         status = Status.objects.get(name=attrs.get("status", "Active"))
-        prefix = OrmPrefix(
-            prefix=ids["network"],
-            namespace=namespace,
-            type=attrs.get("prefix_type", "network"),
-            description=attrs.get("description") or "",
-            status=status,
-        )
+        # A pre-existing prefix (e.g. created by another system) is taken over rather than duplicated.
+        prefix = OrmPrefix.objects.filter(prefix=ids["network"], namespace=namespace).first()
+        if prefix is None:
+            prefix = OrmPrefix(prefix=ids["network"], namespace=namespace)
+        prefix.type = attrs.get("prefix_type", "network")
+        prefix.description = attrs.get("description") or ""
+        prefix.status = status
         prefix.validated_save()
-        prefix.tags.add(adapter.sync_tag)
+        claim_ownership(prefix, adapter.sync_tag)
         return super().create(adapter, ids, attrs)
 
     def update(self, attrs):
